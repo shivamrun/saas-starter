@@ -1,4 +1,6 @@
 import { env } from "@/lib/utils/env";
+import { render } from "@react-email/components";
+import type { ReactElement } from "react";
 import { Resend } from "resend";
 import PasswordChangedAck from "./templates/auth--password-changed-ack";
 import PasswordResetRequest from "./templates/auth--password-reset-request";
@@ -6,11 +8,66 @@ import { appSeo } from "@/lib/utils/seo";
 import { EmailChangeApprovalRequest } from "./templates/verification--email-change-approval-request";
 import { EmailVerifiedNotification } from "./templates/verification--email-verified-notification";
 import EmailVerification from "./templates/verification--email-verification";
+import { sendViaSequenzy } from "./sequenzy";
 
 import type { CreateEmailResponse } from "resend";
 
-const resend = new Resend(env.RESEND_API_KEY);
+let resendClient: Resend | undefined;
 const DEFAULT_EMAIL_ADDRESS = `${appSeo.name} <no-reply@mail.${env.DOMAIN_NAME}>`;
+
+function getResendClient(): Resend {
+  if (!resendClient) {
+    resendClient = new Resend(env.RESEND_API_KEY);
+  }
+  return resendClient;
+}
+
+function shouldUseSequenzy(): boolean {
+  if (env.EMAIL_PROVIDER === "sequenzy") return true;
+  if (env.EMAIL_PROVIDER === "resend") return false;
+  return Boolean(env.SEQUENZY_API_KEY && !env.RESEND_API_KEY);
+}
+
+async function sendTransactional({
+  to,
+  subject,
+  react,
+}: {
+  to: string;
+  subject: string;
+  react: ReactElement;
+}): Promise<CreateEmailResponse> {
+  if (shouldUseSequenzy()) {
+    if (!env.SEQUENZY_API_KEY) {
+      throw new Error("SEQUENZY_API_KEY is required when EMAIL_PROVIDER=sequenzy");
+    }
+    const html = await render(react);
+    const { emailSendId } = await sendViaSequenzy(
+      {
+        from: env.SEQUENZY_FROM ?? DEFAULT_EMAIL_ADDRESS,
+        to,
+        subject,
+        html,
+      },
+      {
+        apiKey: env.SEQUENZY_API_KEY,
+        apiUrl: env.SEQUENZY_API_URL,
+      },
+    );
+    return {
+      data: { id: emailSendId ?? "" },
+      error: null,
+      headers: null,
+    };
+  }
+
+  return getResendClient().emails.send({
+    from: DEFAULT_EMAIL_ADDRESS,
+    to,
+    subject,
+    react,
+  });
+}
 
 export const email = {
   emailVerification: {
@@ -32,8 +89,7 @@ export const email = {
       requestedEmail: string;
       approvalUrl: string;
     }) => {
-      return resend.emails.send({
-        from: DEFAULT_EMAIL_ADDRESS,
+      return sendTransactional({
         to,
         subject: `Approve email change to ${requestedEmail}`,
         react: EmailChangeApprovalRequest({
@@ -65,8 +121,7 @@ export const email = {
       oldEmail?: string;
       verificationUrl: string;
     }) => {
-      return resend.emails.send({
-        from: DEFAULT_EMAIL_ADDRESS,
+      return sendTransactional({
         to,
         subject: `Confirm your new email for ${appSeo.name}`,
         react: EmailVerification({
@@ -95,8 +150,7 @@ export const email = {
       newEmail: string;
       profileUrl?: string;
     }) => {
-      return resend.emails.send({
-        from: DEFAULT_EMAIL_ADDRESS,
+      return sendTransactional({
         to,
         subject: `Your email has been verified`,
         react: EmailVerifiedNotification({
@@ -124,8 +178,7 @@ export const email = {
       name: string;
       resetUrl: string;
     }) => {
-      return resend.emails.send({
-        from: DEFAULT_EMAIL_ADDRESS,
+      return sendTransactional({
         to,
         subject: `Reset Your Password for ${appSeo.name}`,
         react: PasswordResetRequest({ name, resetUrl }),
@@ -139,8 +192,7 @@ export const email = {
      * @param name Recipient name
      */
     passwordChangedAck: async ({ to, name }: { to: string; name: string }) => {
-      return resend.emails.send({
-        from: DEFAULT_EMAIL_ADDRESS,
+      return sendTransactional({
         to,
         subject: "Your Password Has Been Changed",
         react: PasswordChangedAck({ name }),
